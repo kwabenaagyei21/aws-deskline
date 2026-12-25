@@ -1,0 +1,17 @@
+digraph Deskline {
+graph [bgcolor="#F2F6F5",pad=.4,nodesep=.38,ranksep=.5,fontname="DejaVu Sans Bold",fontsize=20,fontcolor="#133D40",labelloc=t,label="Deskline   /   AWS architecture\n "]
+node [shape=box,style="rounded,filled",fontname="DejaVu Sans",fontsize=12,color="#135D59",fillcolor="white",fontcolor="#103B40",margin=".21,.17"]
+edge [fontname="DejaVu Sans",fontsize=10,color="#467877",fontcolor="#215352"]
+visitor [label="Browser\nTicket form and receipt"]
+api [label="Amazon API Gateway\nHTTP API · default stage"]
+fn [label="AWS Lambda\nServe page · validate · triage",fillcolor="#103B40",fontcolor="white"]
+iam [label="AWS IAM\nExecution role",fillcolor="#DDF5CC"]
+db [label="Amazon DynamoDB\nTicket records · 24 h access"]
+logs [label="Amazon CloudWatch Logs\n7-day retention"]
+visitor -> api [label="  HTTPS · GET / and POST requests",dir=both]
+api -> fn [label="  Lambda proxy · payload v2",dir=both]
+{rank=same;fn;iam}
+iam -> fn [style=dashed,label=" grants access "]
+fn -> db [label="  PutItem / GetItem",dir=both]
+fn -> logs [label="  Runtime logs"]
+}

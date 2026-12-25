@@ -1,0 +1,255 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Deskline - public IT service desk training demo",
+  "Resources": {
+    "Tickets": {
+      "Type": "AWS::DynamoDB::Table",
+      "Properties": {
+        "BillingMode": "PAY_PER_REQUEST",
+        "AttributeDefinitions": [
+          {
+            "AttributeName": "code",
+            "AttributeType": "S"
+          }
+        ],
+        "KeySchema": [
+          {
+            "AttributeName": "code",
+            "KeyType": "HASH"
+          }
+        ],
+        "TimeToLiveSpecification": {
+          "AttributeName": "expires",
+          "Enabled": true
+        }
+      }
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "ExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "lambda.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "TicketAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "dynamodb:GetItem",
+                    "dynamodb:PutItem"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Tickets",
+                      "Arn"
+                    ]
+                  }
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::GetAtt": [
+                      "Logs",
+                      "Arn"
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "Desk": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Runtime": "python3.13",
+        "Handler": "index.handler",
+        "Timeout": 10,
+        "Role": {
+          "Fn::GetAtt": [
+            "ExecutionRole",
+            "Arn"
+          ]
+        },
+        "LoggingConfig": {
+          "LogGroup": {
+            "Ref": "Logs"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "TABLE": {
+              "Ref": "Tickets"
+            }
+          }
+        },
+        "Code": {
+          "ZipFile": "\"\"\"Deskline public demo. CloudFormation appends the page at packaging time.\"\"\"\nimport base64\nimport json\nimport os\nimport re\nimport secrets\nimport time\nimport boto3\n\ntable = boto3.resource(\"dynamodb\").Table(os.environ[\"TABLE\"])\nissues = {\n    \"wifi\": (\"Office Wi-Fi outage\", \"Incident\", \"Network support\", \"Check whether a wired connection still works.\"),\n    \"email\": (\"Email unavailable\", \"Incident\", \"Messaging support\", \"Try webmail to check whether the issue affects only your mail app.\"),\n    \"printer\": (\"Printer offline\", \"Incident\", \"Workplace IT\", \"Check the printer display for a paper jam or network warning.\"),\n    \"software\": (\"Software installation\", \"Service request\", \"Desktop support\", \"Check the approved software catalog for the application.\"),\n}\npriorities = {\"One person\": \"P3 \u00b7 Normal\", \"One team\": \"P2 \u00b7 High\", \"Entire office\": \"P1 \u00b7 Critical\"}\n\n\ndef reply(code, data):\n    html = isinstance(data, str)\n    return {\"statusCode\": code, \"headers\": {\n        \"content-type\": \"text/html; charset=utf-8\" if html else \"application/json\",\n        \"cache-control\": \"no-store\", \"x-content-type-options\": \"nosniff\",\n        \"referrer-policy\": \"no-referrer\",\n        \"content-security-policy\": \"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\"\n    }, \"body\": data if html else json.dumps(data)}\n\n\ndef handler(event, context):\n    route = event.get(\"routeKey\")\n    if route == \"GET /\":\n        return reply(200, PAGE)\n    try:\n        raw = event.get(\"body\") or \"\"\n        if len(raw) > 1024:\n            return reply(413, {\"error\": \"Request too large.\"})\n        if event.get(\"isBase64Encoded\"):\n            raw = base64.b64decode(raw, validate=True)\n        data = json.loads(raw)\n        if not isinstance(data, dict) or any(not isinstance(x, str) for x in data.values()):\n            raise ValueError\n    except (ValueError, RecursionError):\n        return reply(400, {\"error\": \"Check the submitted fields.\"})\n    now = int(time.time())\n    if route == \"POST /tickets\":\n        if set(data) != {\"issue\", \"scope\"} or data[\"issue\"] not in issues or data[\"scope\"] not in priorities:\n            return reply(400, {\"error\": \"Select a listed issue and impact.\"})\n        label, kind, team, tip = issues[data[\"issue\"]]\n        priority = priorities[data[\"scope\"]] if kind == \"Incident\" else \"P4 \u00b7 Planned\"\n        ticket = dict(code=secrets.token_hex(16), issue=label, kind=kind, team=team,\n                      scope=data[\"scope\"], priority=priority, tip=tip, status=\"Open\",\n                      expires=now + 86400)\n        table.put_item(Item=ticket, ConditionExpression=\"attribute_not_exists(#k)\",\n                       ExpressionAttributeNames={\"#k\": \"code\"})\n        ticket.pop(\"expires\")\n        return reply(201, ticket)\n    if route == \"POST /lookup\":\n        if set(data) != {\"code\"} or not re.fullmatch(\"[a-f0-9]{32}\", data[\"code\"]):\n            return reply(400, {\"error\": \"Enter the full 32-character ticket code.\"})\n        ticket = table.get_item(Key=data, ConsistentRead=True).get(\"Item\")\n        if not ticket or ticket.pop(\"expires\") <= now:\n            return reply(404, {\"error\": \"Ticket not found or expired.\"})\n        return reply(200, ticket)\n    return reply(404, {\"error\": \"Unknown route.\"})\n\nPAGE = '<!doctype html>\\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\\n<title>Deskline | IT support</title>\\n<style>\\n*{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#112f34;font:16px/1.5 Arial,sans-serif}\\nheader,main,footer{width:min(960px,91%);margin:auto}header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:12px}\\nheader{padding:24px 0;border-bottom:1px solid #cddad7}strong{font-size:23px;letter-spacing:-1px}strong:before{content:\\'\u2733\\';background:#b4f387;border-radius:10px;padding:4px 8px;margin-right:9px}\\nsmall,footer,p{color:#496366}h1{font-size:clamp(34px,5vw,58px);line-height:1.06;letter-spacing:-.045em;margin:42px 0 10px}\\np{margin:6px 0 22px}article{display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin:30px 0}\\nsection,aside{padding:clamp(20px,3vw,34px);border-radius:20px}section{background:white;border:1px solid #dbe4e1}\\naside{background:#103b40;color:white;overflow-wrap:anywhere}aside p,aside small{color:#c7ddda}aside b{color:#b4f387}h2{margin:12px 0;font-size:25px;letter-spacing:-.7px}\\nbutton,input,select{font:inherit;border-radius:9px;padding:12px;width:100%;border:1px solid #afc5c1;color:inherit;background:white}\\nbutton{cursor:pointer;background:#135d59;color:white;font-weight:bold;border:0;margin-top:22px}button:hover{filter:brightness(1.1)}button:disabled{opacity:.6}label{display:block;font-weight:bold;font-size:14px;margin:20px 0 6px}\\nnav{display:flex;gap:22px;border-bottom:1px solid #ddd}nav button{width:auto;padding:0 0 12px;background:none;color:#526966;margin:0;border-radius:0}nav button[aria-pressed=true]{border-bottom:3px solid #157565;color:#114e4a}\\ncode{display:block;background:#092c30;padding:12px;border-radius:8px;user-select:all}aside button{background:#b4f387;color:#153b36;margin:12px 0}footer{font-size:13px;padding-bottom:24px}\\n@media(max-width:700px){article{grid-template-columns:1fr}footer{flex-wrap:wrap}header small{font-size:12px}}\\n</style></head><body>\\n<header><strong>Deskline</strong><small>IT service desk demo</small></header>\\n<main><h1>How can we help?</h1><p>Report an issue or request software. Get a priority, a support team and a next step.</p>\\n<article><section><nav><button id=\"new\" aria-pressed=\"true\">New ticket</button><button id=\"find\" aria-pressed=\"false\">Find ticket</button></nav>\\n<form id=\"create\"><label for=\"issue\">What do you need help with?</label>\\n<select id=\"issue\"><option value=\"wifi\">Office Wi-Fi outage</option><option value=\"email\">Email unavailable</option><option value=\"printer\">Printer offline</option><option value=\"software\">Software installation</option></select>\\n<label for=\"scope\">Who is affected?</label><select id=\"scope\"><option>One person</option><option>One team</option><option>Entire office</option></select>\\n<button>Create ticket \u2192</button></form>\\n<form id=\"lookup\" hidden><label for=\"key\">Ticket code</label><input id=\"key\" maxlength=\"32\" required autocomplete=\"off\"><button>Look up ticket \u2192</button></form></section>\\n<aside aria-live=\"polite\" tabindex=\"-1\"><div id=\"intro\"><b>Ticket guide</b><h2>What happens next?</h2><p>Incident priority depends on how many people are affected. Software requests go to desktop support for planning.</p><small>Save your ticket code to check the result for 24 hours. Anyone with the code can view it.</small></div>\\n<div id=\"receipt\" hidden><b id=\"state\"></b><h2 id=\"title\"></h2><div id=\"detail\"></div><p id=\"tip\"></p><small>Ticket code \u00b7 valid for 24 hours from creation</small><code id=\"code\"></code><button id=\"copy\">Copy code</button></div><div id=\"message\"></div></aside></article></main>\\n<footer><span>Emmanuel Kwabena Agyei \u00b7 Module 07</span><span>Simulation only. No technician is contacted.</span></footer>\\n<script>\\nconst el=id=>document.getElementById(id);\\nfunction mode(find){\\n el(\\'create\\').hidden=find; el(\\'lookup\\').hidden=!find;\\n el(\\'new\\').setAttribute(\\'aria-pressed\\',!find); el(\\'find\\').setAttribute(\\'aria-pressed\\',find);\\n el(find?\\'key\\':\\'issue\\').focus();\\n}\\nel(\\'new\\').onclick=()=>mode(false); el(\\'find\\').onclick=()=>mode(true);\\nel(\\'copy\\').onclick=async()=>{try{await navigator.clipboard.writeText(el(\\'code\\').textContent);el(\\'copy\\').textContent=\\'Copied\\'}catch{el(\\'copy\\').textContent=\\'Select the code above to copy it\\'}};\\nasync function submit(e){\\n e.preventDefault();\\n const create=e.target.id===\\'create\\';\\n const data=create?{issue:el(\\'issue\\').value,scope:el(\\'scope\\').value}:{code:el(\\'key\\').value.trim().toLowerCase()};\\n document.querySelectorAll(\\'button\\').forEach(b=>b.disabled=true);\\n el(\\'intro\\').hidden=el(\\'receipt\\').hidden=true; el(\\'message\\').textContent=\\'Working\u2026\\';\\n try{\\n const r=await fetch(create?\\'/tickets\\':\\'/lookup\\',{method:\\'POST\\',headers:{\\'Content-Type\\':\\'application/json\\'},body:JSON.stringify(data)});\\n const t=await r.json();\\n if(!r.ok){el(\\'message\\').textContent=t.error||\\'Service busy. Try again shortly.\\';return}\\n el(\\'state\\').textContent=t.status+\\' \u00b7 \\'+t.priority; el(\\'title\\').textContent=t.issue;\\n el(\\'detail\\').textContent=[t.kind,t.scope,t.team].join(\\' \u00b7 \\');\\n el(\\'tip\\').textContent=t.tip;el(\\'code\\').textContent=t.code;el(\\'copy\\').textContent=\\'Copy code\\';\\n el(\\'message\\').textContent=\\'\\';el(\\'receipt\\').hidden=false;\\n }catch{el(\\'message\\').textContent=\\'Could not reach the service. Check your connection.\\'}\\n finally{document.querySelectorAll(\\'button\\').forEach(b=>b.disabled=false);document.querySelector(\\'aside\\').focus()}\\n}\\nel(\\'create\\').onsubmit=el(\\'lookup\\').onsubmit=submit;\\n</script></body></html>\\n'\n"
+        }
+      }
+    },
+    "Api": {
+      "Type": "AWS::ApiGatewayV2::Api",
+      "Properties": {
+        "Name": {
+          "Ref": "AWS::StackName"
+        },
+        "ProtocolType": "HTTP"
+      }
+    },
+    "Integration": {
+      "Type": "AWS::ApiGatewayV2::Integration",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "IntegrationType": "AWS_PROXY",
+        "IntegrationUri": {
+          "Fn::GetAtt": [
+            "Desk",
+            "Arn"
+          ]
+        },
+        "PayloadFormatVersion": "2.0",
+        "IntegrationMethod": "POST"
+      }
+    },
+    "Home": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "GET /",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "Integration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "Create": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /tickets",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "Integration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "Lookup": {
+      "Type": "AWS::ApiGatewayV2::Route",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "RouteKey": "POST /lookup",
+        "Target": {
+          "Fn::Join": [
+            "",
+            [
+              "integrations/",
+              {
+                "Ref": "Integration"
+              }
+            ]
+          ]
+        }
+      }
+    },
+    "Invoke": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "Desk"
+        },
+        "Action": "lambda:InvokeFunction",
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Sub": "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${Api}/*/*/*"
+        }
+      }
+    },
+    "Stage": {
+      "Type": "AWS::ApiGatewayV2::Stage",
+      "Properties": {
+        "ApiId": {
+          "Ref": "Api"
+        },
+        "StageName": "$default",
+        "AutoDeploy": true,
+        "DefaultRouteSettings": {
+          "ThrottlingBurstLimit": 6,
+          "ThrottlingRateLimit": 2
+        }
+      },
+      "DependsOn": [
+        "Home",
+        "Create",
+        "Lookup",
+        "Invoke"
+      ]
+    }
+  },
+  "Outputs": {
+    "WebsiteURL": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Api",
+          "ApiEndpoint"
+        ]
+      }
+    },
+    "TicketTable": {
+      "Value": {
+        "Ref": "Tickets"
+      }
+    },
+    "LogGroup": {
+      "Value": {
+        "Ref": "Logs"
+      }
+    }
+  }
+}

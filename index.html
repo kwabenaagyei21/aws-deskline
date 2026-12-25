@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Deskline | IT support</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f4;color:#112f34;font:16px/1.5 Arial,sans-serif}
+header,main,footer{width:min(960px,91%);margin:auto}header,footer,.row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+header{padding:24px 0;border-bottom:1px solid #cddad7}strong{font-size:23px;letter-spacing:-1px}strong:before{content:'✳';background:#b4f387;border-radius:10px;padding:4px 8px;margin-right:9px}
+small,footer,p{color:#496366}h1{font-size:clamp(34px,5vw,58px);line-height:1.06;letter-spacing:-.045em;margin:42px 0 10px}
+p{margin:6px 0 22px}article{display:grid;grid-template-columns:1.2fr 1fr;gap:18px;margin:30px 0}
+section,aside{padding:clamp(20px,3vw,34px);border-radius:20px}section{background:white;border:1px solid #dbe4e1}
+aside{background:#103b40;color:white;overflow-wrap:anywhere}aside p,aside small{color:#c7ddda}aside b{color:#b4f387}h2{margin:12px 0;font-size:25px;letter-spacing:-.7px}
+button,input,select{font:inherit;border-radius:9px;padding:12px;width:100%;border:1px solid #afc5c1;color:inherit;background:white}
+button{cursor:pointer;background:#135d59;color:white;font-weight:bold;border:0;margin-top:22px}button:hover{filter:brightness(1.1)}button:disabled{opacity:.6}label{display:block;font-weight:bold;font-size:14px;margin:20px 0 6px}
+nav{display:flex;gap:22px;border-bottom:1px solid #ddd}nav button{width:auto;padding:0 0 12px;background:none;color:#526966;margin:0;border-radius:0}nav button[aria-pressed=true]{border-bottom:3px solid #157565;color:#114e4a}
+code{display:block;background:#092c30;padding:12px;border-radius:8px;user-select:all}aside button{background:#b4f387;color:#153b36;margin:12px 0}footer{font-size:13px;padding-bottom:24px}
+@media(max-width:700px){article{grid-template-columns:1fr}footer{flex-wrap:wrap}header small{font-size:12px}}
+</style></head><body>
+<header><strong>Deskline</strong><small>IT service desk demo</small></header>
+<main><h1>How can we help?</h1><p>Report an issue or request software. Get a priority, a support team and a next step.</p>
+<article><section><nav><button id="new" aria-pressed="true">New ticket</button><button id="find" aria-pressed="false">Find ticket</button></nav>
+<form id="create"><label for="issue">What do you need help with?</label>
+<select id="issue"><option value="wifi">Office Wi-Fi outage</option><option value="email">Email unavailable</option><option value="printer">Printer offline</option><option value="software">Software installation</option></select>
+<label for="scope">Who is affected?</label><select id="scope"><option>One person</option><option>One team</option><option>Entire office</option></select>
+<button>Create ticket →</button></form>
+<form id="lookup" hidden><label for="key">Ticket code</label><input id="key" maxlength="32" required autocomplete="off"><button>Look up ticket →</button></form></section>
+<aside aria-live="polite" tabindex="-1"><div id="intro"><b>Ticket guide</b><h2>What happens next?</h2><p>Incident priority depends on how many people are affected. Software requests go to desktop support for planning.</p><small>Save your ticket code to check the result for 24 hours. Anyone with the code can view it.</small></div>
+<div id="receipt" hidden><b id="state"></b><h2 id="title"></h2><div id="detail"></div><p id="tip"></p><small>Ticket code · valid for 24 hours from creation</small><code id="code"></code><button id="copy">Copy code</button></div><div id="message"></div></aside></article></main>
+<footer><span>Emmanuel Kwabena Agyei · Module 07</span><span>Simulation only. No technician is contacted.</span></footer>
+<script>
+const el=id=>document.getElementById(id);
+function mode(find){
+ el('create').hidden=find; el('lookup').hidden=!find;
+ el('new').setAttribute('aria-pressed',!find); el('find').setAttribute('aria-pressed',find);
+ el(find?'key':'issue').focus();
+}
+el('new').onclick=()=>mode(false); el('find').onclick=()=>mode(true);
+el('copy').onclick=async()=>{try{await navigator.clipboard.writeText(el('code').textContent);el('copy').textContent='Copied'}catch{el('copy').textContent='Select the code above to copy it'}};
+async function submit(e){
+ e.preventDefault();
+ const create=e.target.id==='create';
+ const data=create?{issue:el('issue').value,scope:el('scope').value}:{code:el('key').value.trim().toLowerCase()};
+ document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ el('intro').hidden=el('receipt').hidden=true; el('message').textContent='Working…';
+ try{
+ const r=await fetch(create?'/tickets':'/lookup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+ const t=await r.json();
+ if(!r.ok){el('message').textContent=t.error||'Service busy. Try again shortly.';return}
+ el('state').textContent=t.status+' · '+t.priority; el('title').textContent=t.issue;
+ el('detail').textContent=[t.kind,t.scope,t.team].join(' · ');
+ el('tip').textContent=t.tip;el('code').textContent=t.code;el('copy').textContent='Copy code';
+ el('message').textContent='';el('receipt').hidden=false;
+ }catch{el('message').textContent='Could not reach the service. Check your connection.'}
+ finally{document.querySelectorAll('button').forEach(b=>b.disabled=false);document.querySelector('aside').focus()}
+}
+el('create').onsubmit=el('lookup').onsubmit=submit;
+</script></body></html>
