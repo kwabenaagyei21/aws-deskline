@@ -1,5 +1,9 @@
 # Deskline | IT service desk on AWS
+## Live Project & Demonstration
 
+🌐 [Live Application](https://mu68najlpe.execute-api.us-east-2.amazonaws.com/)
+
+🎥 [Watch Project Demonstration](https://drive.google.com/file/d/1HvDCBAOAvHSS-L665IedPDkZfK7OLajt/view?usp=sharing)
 Emmanuel Kwabena Agyei · Codomax Digital Solutions · Module 07
 
 Deskline helps a user report an IT issue, identify the likely support team and retrieve the result later. A browser sends preset choices to a Python function. The function assigns a priority, saves the ticket and returns a suggested first step. This public training demo simulates routing. It sends no notifications and has no staff queue or status editor.
